@@ -9,5 +9,13 @@
   },
   "scripts": {
     "test": "node --test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^26.6.11",
+    "eslint": "^10.16.0",
+    "globals": "^17.15.0",
+    "turbo": "^2.11.13",
+    "typescript": "^7.0.2"
   }
 }

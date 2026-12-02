@@ -17,8 +17,8 @@ jobs:
       matrix:
         node: [22, 24]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
           cache: npm
@@ -35,13 +35,21 @@ jobs:
       name: release
       url: https://music-club-nitw.vercel.app
     env:
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
       VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
       VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - name: Check Vercel secrets
+        run: |
+          missing=0
+          for v in VERCEL_TOKEN VERCEL_ORG_ID VERCEL_PROJECT_ID; do
+            if [ -z "${!v}" ]; then echo "::error::Repo secret $v is not set. Add it: Settings → Secrets and variables → Actions → New repository secret"; missing=1; fi
+          done
+          exit $missing
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 24
-      - run: npx --yes vercel@68 pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
-      - run: npx --yes vercel@68 build --prod --token=${{ secrets.VERCEL_TOKEN }}
-      - run: npx --yes vercel@68 deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}
+      - run: npx --yes vercel@68 pull --yes --environment=production --token="$VERCEL_TOKEN"
+      - run: npx --yes vercel@68 build --prod --token="$VERCEL_TOKEN"
+      - run: npx --yes vercel@68 deploy --prebuilt --prod --token="$VERCEL_TOKEN"
