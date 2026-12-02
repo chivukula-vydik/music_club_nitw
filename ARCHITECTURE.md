@@ -208,10 +208,13 @@ The service worker shows the push and, on tap, focuses an open portal tab or ope
 ```mermaid
 flowchart LR
   Dev["git push / PR"] --> CI["GitHub Actions: ci.yml<br/>npm test on Node 22 and 24"]
+  CI -->|master, tests pass| Gate{{"release environment:<br/>owner approves"}}
+  Gate --> Prod["vercel deploy --prod"]
   Dev --> V["Vercel Git integration"]
-  V -->|master| Prod["Production"]
   V -->|other branches| Prev["Preview URL"]
 ```
+
+Vercel's automatic deploy of `master` is off (`vercel.json`). Production goes out only after the owner approves the `deploy` job.
 
 The tests run offline (`node:test`, no extra dependencies). They cover API auth and validation, the OTP crypto, slot-time math, email HTML escaping, and broken-link and config checks across the whole static site.
 

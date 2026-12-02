@@ -1,4 +1,4 @@
-name: CI
+name: CI/CD
 on:
   push:
     branches: [master]
@@ -7,7 +7,8 @@ on:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # never kill a production deploy halfway; PR runs can be replaced freely
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
@@ -23,3 +24,24 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+
+  # Production deploy. Waits for the repo owner to click "Approve" (environment "release").
+  # Vercel's own auto-deploy of master is off (vercel.json → git.deploymentEnabled).
+  deploy:
+    needs: test
+    if: github.ref == 'refs/heads/master' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    environment:
+      name: release
+      url: https://music-club-nitw.vercel.app
+    env:
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npx --yes vercel@68 pull --yes --environment=production --token=${{ secrets.VERCEL_TOKEN }}
+      - run: npx --yes vercel@68 build --prod --token=${{ secrets.VERCEL_TOKEN }}
+      - run: npx --yes vercel@68 deploy --prebuilt --prod --token=${{ secrets.VERCEL_TOKEN }}

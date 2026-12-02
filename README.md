@@ -212,10 +212,26 @@ Uses Node's built-in test runner, so there's nothing extra to install. Tests nev
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | push to `master`, every PR | `npm ci` + `npm test` on Node 22 and 24 |
+| [`ci.yml`](.github/workflows/ci.yml) | push to `master`, every PR | `npm ci` + `npm test` on Node 22 and 24, then the **approval-gated** production deploy |
 | [`reminders.yml`](.github/workflows/reminders.yml) | every 15 min | pings `/api/notify-events` (Vercel Hobby crons only run daily) |
 
-Deployment is Vercel's Git integration: pushes to `master` go to production, other branches get preview URLs.
+```mermaid
+flowchart LR
+  Push["push to master"] --> Test["test<br/>Node 22 + 24"]
+  Test -->|pass| Wait{{"waiting for<br/>owner approval"}}
+  Wait -->|Approve| Deploy["vercel deploy --prod"]
+  Wait -->|Reject| Stop["not deployed"]
+  PR["pull request / other branch"] --> Test2["test"] & Preview["Vercel preview URL"]
+```
+
+**Nothing reaches production without the repo owner's approval.**
+
+- Vercel's automatic deploy of `master` is turned off (`git.deploymentEnabled` in `vercel.json`).
+- Production deploys only from the `deploy` job, which runs in the `release` GitHub environment. That environment requires approval from the owner and only accepts `master`.
+- To release: **Actions → the run → Review deployments → Approve**. GitHub also emails the reviewer.
+- Other branches still get automatic Vercel preview URLs for testing.
+
+The deploy job needs three repository secrets: `VERCEL_TOKEN`, `VERCEL_ORG_ID`, `VERCEL_PROJECT_ID`.
 
 ## Contributing
 
