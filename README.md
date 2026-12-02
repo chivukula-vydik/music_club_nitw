@@ -23,7 +23,114 @@ Live at **https://music-club-nitw.vercel.app**
 | Calendar | Google Calendar API (Meet links) |
 | Scheduling | Vercel cron (daily digest) + GitHub Actions cron every 15 min (reminders) |
 
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for diagrams and the request flows.
+## Architecture
+
+The site is plain static pages plus a few serverless functions. All data lives in Supabase. There are no servers to run, it has no build step, and everything fits in free tiers.
+
+```mermaid
+flowchart LR
+  subgraph Browser["Browser / installed PWA"]
+    Pages["HTML pages<br/>(React via support.js)"]
+    DB["db.js<br/>data layer"]
+    SW["sw.js<br/>service worker"]
+  end
+
+  subgraph Vercel
+    Static["Static hosting<br/>+ rewrites"]
+    API["api/*.js<br/>serverless functions"]
+    VCron["Vercel cron<br/>daily 07:00 IST"]
+  end
+
+  subgraph Supabase
+    Auth["Auth<br/>Google OAuth + email OTP"]
+    PG[("Postgres<br/>+ row-level security")]
+  end
+
+  GHA["GitHub Actions<br/>every 15 min"]
+  SMTP["Gmail SMTP"]
+  Push["Web Push<br/>(FCM / APNs)"]
+  GCal["Google Calendar"]
+
+  Pages --> Static
+  Pages --> DB
+  DB -- "anon key + user JWT" --> PG
+  DB --> Auth
+  Pages -- "fetch /api/*" --> API
+  API -- "service role key" --> PG
+  API --> SMTP
+  API --> Push
+  API --> GCal
+  Push --> SW
+  VCron -- "/api/todays-slots" --> API
+  GHA -- "/api/notify-events" --> API
+```
+
+### Design decisions
+
+| Decision | Why |
+|---|---|
+| **Browser talks to Supabase directly** with the public anon key | No API layer is needed for reads and writes. Postgres **row-level security** is the access control: non-members see nothing, you can only book as yourself, and Tech/Core minutes never reach the other team. |
+| **The service role key is only in `api/`** (Vercel env) | Functions do what the browser can't safely do: send email and push, call Google with the club's token, run schedules. Each one checks the caller's JWT and roster membership itself. |
+| **Email first, push second** | `pushTo()` never throws and is skipped without VAPID keys, so a push failure can't block an email. |
+| **Idempotent reminders** (`notified*` flags) | The GitHub cron can be late or fire twice without anyone getting a duplicate. |
+| **GitHub Actions for the 15-min cron** | Vercel's Hobby plan only allows daily crons. |
+| **No build step** | What's in the repo is what's deployed. Pages are self-contained HTML. |
+| **Two-mode data layer** (`db.js`) | Leave `supabase-config.js` empty and the portal runs on `localStorage`, so you can work on the UI without a backend. |
+
+### Request flow: creating an event
+
+```mermaid
+sequenceDiagram
+  actor U as Member
+  participant P as Portal
+  participant CE as /api/create-event
+  participant G as Google Calendar
+  participant DB as Supabase
+  participant NE as /api/notify-new-event
+
+  U->>P: fill event form, "Generate Meet"
+  P->>CE: POST + Bearer JWT
+  CE->>DB: verify JWT, check roster
+  CE->>G: insert event with Meet
+  G-->>CE: hangoutLink
+  CE-->>P: meet_link
+  P->>DB: insert events row (RLS)
+  P->>NE: POST + Bearer JWT
+  NE->>DB: verify JWT, check roster
+  NE-->>U: escaped email (roster only) + push
+```
+
+### Data model
+
+```mermaid
+erDiagram
+  members ||--o{ bookings : "booked_by"
+  members ||--o| profiles : "member_name"
+  members ||--o{ minutes : "author"
+  members ||--o{ push_subs : "member_name"
+  members ||--o{ day_managers : "manager"
+  songs ||--o{ bookings : "song_id"
+  members {
+    text name PK
+    text email UK
+    text team
+  }
+  bookings {
+    int week PK
+    text day PK
+    text slot PK
+    text song
+    bool notified
+  }
+  events {
+    bigint id PK
+    date event_date
+    bool notified_1d
+    bool notified_15m
+  }
+```
+
+The sign-in flow, slot-time encoding, service-worker caching and known limitations are in **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ## Project structure
 
