@@ -1,0 +1,220 @@
+# Architecture
+
+A static site plus a few serverless functions, with Supabase holding all state. No servers to run, nothing to patch. Everything fits in free tiers.
+
+## System overview
+
+```mermaid
+flowchart LR
+  subgraph Browser["Member's browser / installed PWA"]
+    Pages["HTML pages<br/>(React via support.js)"]
+    DB["db.js<br/>data layer"]
+    SW["sw.js<br/>service worker"]
+  end
+
+  subgraph Vercel
+    Static["Static hosting<br/>+ rewrites (vercel.json)"]
+    API["api/*.js<br/>serverless functions"]
+    VCron["Vercel cron<br/>daily 07:00 IST"]
+  end
+
+  subgraph Supabase
+    Auth["Auth<br/>Google OAuth + email OTP"]
+    PG[("Postgres<br/>+ row-level security")]
+  end
+
+  GHA["GitHub Actions<br/>every 15 min"]
+  SMTP["Gmail SMTP"]
+  Push["Web Push services<br/>(FCM / APNs)"]
+  GCal["Google Calendar API"]
+
+  Pages --> Static
+  Pages --> DB
+  DB -- "anon key + user JWT" --> PG
+  DB --> Auth
+  Pages -- "fetch /api/*" --> API
+  API -- "service role key" --> PG
+  API --> SMTP
+  API --> Push
+  API --> GCal
+  Push --> SW
+  VCron -- "/api/todays-slots" --> API
+  GHA -- "/api/notify-events" --> API
+```
+
+## Two keys, two trust levels
+
+This is the most important design decision.
+
+| Who | Key | Can do |
+|---|---|---|
+| Browser (`db.js`) | **anon** key, public in `supabase-config.js` | Only what Postgres row-level security allows for the signed-in user |
+| `api/*` functions | **service role** key, Vercel env var only | Everything. So each function checks the caller's JWT and membership itself |
+
+Reads and writes from the portal go **directly from the browser to Supabase**. The RLS policies (in `supabase-setup.md` and `supabase-*.sql`) are the real access control:
+
+- Only people with a row in `members` see anything.
+- You can only book, edit, or drop slots as yourself. That day's manager can edit any slot on their day.
+- Minutes for the Tech or Core team are never sent to other teams. The server refuses the row, so there's nothing to find in page source.
+- Push subscriptions are readable and writable only by their owner.
+
+The functions in `api/` exist only for things the browser **can't** do safely: sending email, sending push, calling Google with the club's refresh token, and anything on a schedule.
+
+## Data model
+
+```mermaid
+erDiagram
+  members ||--o{ bookings : "booked_by"
+  members ||--o| profiles : "member_name"
+  members ||--o{ minutes : "author"
+  members ||--o{ push_subs : "member_name"
+  members ||--o{ day_managers : "manager"
+  songs ||--o{ bookings : "song_id"
+
+  members {
+    text name PK
+    text email UK
+    text team "Core | Tech | Core + Tech"
+  }
+  bookings {
+    int week PK "Monday as YYYYMMDD"
+    text day PK
+    text slot PK "6-7, 9-10*, ..."
+    text song
+    text[] players
+    bool notified
+    bool hold "manager hold, not a jam"
+  }
+  minutes {
+    bigint id PK
+    date meeting_date
+    text audience "Combined | Core | Tech"
+  }
+  events {
+    bigint id PK
+    date event_date
+    time event_time "IST"
+    bool all_members
+    text[] participants
+    text meet_link
+    bool notified_1d
+    bool notified_15m
+  }
+  songs {
+    bigint id PK
+    text name
+    text name_key UK "song_key(name), dedupe"
+  }
+  day_managers {
+    text day PK
+    text manager
+  }
+  push_subs {
+    text endpoint PK
+    text member_name
+    jsonb sub
+  }
+```
+
+### Slot codes
+
+Slots are stored as strings. Times are IST.
+
+| Code | Means |
+|---|---|
+| `6-7`, `8-9` | hour < 9 → PM (18:00, 20:00) |
+| `9-10`, `11-12` | hour ≥ 9 → AM |
+| `9-10*`, `12-1*` | `*` = late night → +12 (21:00, 24:00) |
+
+`week` is the Monday of the week as `YYYYMMDD`. This logic is in `slotHour` (`api/todays-slots.js`) and `slotWhen` (`api/slot-message.js`), and both are covered by tests.
+
+## Key flows
+
+### Sign-in
+
+```mermaid
+sequenceDiagram
+  actor U as Member
+  participant P as Portal (db.js)
+  participant A as /api/send-otp
+  participant S as Supabase Auth
+  participant M as Gmail SMTP
+
+  alt Google
+    U->>P: Sign in with Google
+    P->>S: signInWithOAuth (hd=student.nitw.ac.in)
+    S-->>P: session (JWT)
+    P->>P: reject if email domain ≠ allowedDomain
+  else Email code (also used to set / reset a password)
+    U->>P: enter @student.nitw.ac.in email
+    P->>A: POST email
+    A->>A: validate institute domain
+    A->>S: admin generate_link → email_otp
+    A->>M: send branded OTP email
+    U->>P: type code
+    P->>S: verifyOtp → session (JWT)
+  end
+```
+
+`/api/verify-otp` is the older stateless path: the code is bound to `email:otp:expiry` by an HMAC with `OTP_SECRET`, so no database is needed. It compares with `timingSafeEqual`.
+
+### Creating an event
+
+```mermaid
+sequenceDiagram
+  actor U as Member
+  participant P as Portal
+  participant CE as /api/create-event
+  participant G as Google Calendar
+  participant DB as Supabase
+  participant NE as /api/notify-new-event
+
+  U->>P: fill event form, click "Generate Meet"
+  P->>CE: POST + Bearer JWT
+  CE->>DB: verify JWT, check members row
+  CE->>G: insert event with conferenceData
+  G-->>CE: hangoutLink
+  CE-->>P: meet_link
+  P->>DB: insert events row (RLS)
+  P->>NE: POST event details
+  NE->>NE: accept meet_link only if https://meet.google.com/...
+  NE-->>U: email (BCC) + push to invitees
+```
+
+### Scheduled jobs
+
+| Job | Trigger | Does |
+|---|---|---|
+| `notify-events` | GitHub Actions, every 15 min | Event reminders at ≤ 24 h and ≤ 15 min, jam-slot reminders at ≤ 60 min, deletes minutes older than 4 months. `notified*` flags make it idempotent, so a late or duplicate ping never double-sends. |
+| `todays-slots` | Vercel cron `30 1 * * *` (07:00 IST) | One personal digest email per member, plus push for anyone playing today. Refuses to run without `CRON_SECRET`. |
+
+The 15-minute job runs on GitHub Actions because Vercel's Hobby plan only allows daily crons. GitHub can delay scheduled runs by a few minutes. The time windows in `notify-events` are wide enough that this doesn't matter.
+
+## Notifications
+
+Every notification is **email first, push second**. `pushTo()` in `api/_push.js` never throws. It returns 0 if VAPID keys are missing, and it deletes subscriptions that the push service reports as gone (404/410). A push failure can never block an email.
+
+The service worker shows the push and, on tap, focuses an open portal tab or opens `/portal`.
+
+## Frontend
+
+- Each `*.dc.html` page is self-contained: markup, styles, and React components inline, rendered by `support.js` (a generated runtime, don't hand-edit). No bundler, no build step. What's in the repo is what's deployed.
+- `db.js` is the only module that talks to Supabase. It has two modes behind one API. **Server mode** is used when `supabase-config.js` is filled in. **Local mode** uses `localStorage` for UI work with no backend.
+- `sw.js` caches images and fonts cache-first. HTML, JS, and CSS go network-first so deploys show up right away. To force every visitor to drop cached assets, bump `CACHE`.
+
+## Deployment and CI
+
+```mermaid
+flowchart LR
+  Dev["git push / PR"] --> CI["GitHub Actions: ci.yml<br/>npm test on Node 22 and 24"]
+  Dev --> V["Vercel Git integration"]
+  V -->|master| Prod["Production"]
+  V -->|other branches| Prev["Preview URL"]
+```
+
+The tests run offline (`node:test`, no extra dependencies). They cover API auth and validation, the OTP crypto, slot-time math, email HTML escaping, and broken-link and config checks across the whole static site.
+
+## Known limitations
+
+- `notify-new-event` doesn't check the caller and puts `title` and `description` into the email HTML unescaped. Anyone who finds the URL could send club-branded email to members. It should check the Bearer JWT and escape fields the way `slot-message` does.
+- The slot-hour rule is duplicated inline in `notify-events.js`. It should import `slotHour`.

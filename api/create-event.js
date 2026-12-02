@@ -83,3 +83,6 @@ module.exports = async (req, res) => {
     res.status(500).json({ error: "Failed to create Meet link: " + e.message });
   }
 };
+
+module.exports.validDate = validDate;
+module.exports.addOneHour = addOneHour;
