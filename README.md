@@ -197,10 +197,13 @@ Full backend setup, including the Google OAuth and refresh-token steps, is in **
 ## Testing
 
 ```bash
-npm test
+npm run check        # all three via Turbo (cached)
+npm run lint         # ESLint
+npm run typecheck    # TypeScript checks the JS in api/ (no build, no .ts files)
+npm test             # node:test
 ```
 
-Uses Node's built-in test runner, so there's nothing extra to install. Tests never touch the network, Supabase, or SMTP.
+[Turborepo](https://turborepo.com) runs the three tasks in parallel and caches them (`turbo.json`). An unchanged task finishes instantly on the next run. Tests use Node's built-in runner and never touch the network, Supabase, or SMTP.
 
 | File | Covers |
 |---|---|
@@ -212,7 +215,7 @@ Uses Node's built-in test runner, so there's nothing extra to install. Tests nev
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | push to `master`, every PR | `npm ci` + `npm test` on Node 22 and 24, then the **approval-gated** production deploy |
+| [`ci.yml`](.github/workflows/ci.yml) | push to `master`, every PR | `npm ci` + `turbo run lint typecheck test` on Node 22 and 24, then the **approval-gated** production deploy |
 | [`reminders.yml`](.github/workflows/reminders.yml) | every 15 min | pings `/api/notify-events` (Vercel Hobby crons only run daily) |
 
 ```mermaid

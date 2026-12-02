@@ -84,5 +84,4 @@ module.exports = async (req, res) => {
   }
 };
 
-module.exports.validDate = validDate;
-module.exports.addOneHour = addOneHour;
+Object.assign(module.exports, { validDate, addOneHour });

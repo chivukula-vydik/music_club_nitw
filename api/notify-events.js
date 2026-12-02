@@ -29,8 +29,6 @@ module.exports = async (req, res) => {
 
   const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
   const now = new Date();
-  const in15m = new Date(now.getTime() + 15 * 60 * 1000);
-  const in1d = new Date(now.getTime() + 24 * 60 * 60 * 1000);
 
   const { data: events, error } = await sb.from("events").select("*").gte("event_date", now.toISOString().slice(0, 10));
   if (error) return res.status(500).json({ error: error.message });
@@ -47,7 +45,7 @@ module.exports = async (req, res) => {
   let sent = 0;
   for (const ev of events || []) {
     const evDateTime = new Date(`${ev.event_date}T${ev.event_time}+05:30`); // stored as IST; server runs UTC
-    const diffMs = evDateTime - now;
+    const diffMs = evDateTime.getTime() - now.getTime();
     const diffMin = diffMs / 60000;
     const diffHrs = diffMs / 3600000;
 
@@ -156,7 +154,7 @@ module.exports = async (req, res) => {
     const hour = b.slot.endsWith("*") ? h0 + 12 : h0 < 9 ? h0 + 12 : h0;
     const w = String(b.week);
     const start = new Date(Date.UTC(+w.slice(0, 4), +w.slice(4, 6) - 1, +w.slice(6, 8) + DAY_IDX[b.day], hour) - 330 * 60000);
-    const mins = Math.round((start - now) / 60000);
+    const mins = Math.round((start.getTime() - now.getTime()) / 60000);
     if (!(mins > 0 && mins <= 60)) continue;
 
     const names = [b.booked_by, ...(b.players || [])];

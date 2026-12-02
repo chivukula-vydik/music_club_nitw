@@ -115,5 +115,4 @@ module.exports = async (req, res) => {
   res.status(200).json({ sent: recipients.length });
 };
 
-module.exports.emailHtml = emailHtml;
-module.exports.slotWhen = slotWhen;
+Object.assign(module.exports, { emailHtml, slotWhen });

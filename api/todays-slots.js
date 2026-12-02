@@ -110,4 +110,4 @@ module.exports = async (req, res) => {
   res.status(200).json({ day, week, withSlots: Object.keys(byPerson).length, sent });
 };
 
-module.exports.slotHour = slotHour;
+Object.assign(module.exports, { slotHour });

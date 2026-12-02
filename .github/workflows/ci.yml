@@ -23,7 +23,7 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - run: npm test
+      - run: npx turbo run lint typecheck test
 
   # Production deploy. Waits for the repo owner to click "Approve" (environment "release").
   # Vercel's own auto-deploy of master is off (vercel.json → git.deploymentEnabled).

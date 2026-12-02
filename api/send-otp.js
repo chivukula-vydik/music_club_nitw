@@ -41,7 +41,7 @@ module.exports = async (req, res) => {
   const redirectTo = String((req.body || {}).redirectTo || "").trim();
   const supabaseAuth = !!(req.body || {}).supabaseAuth;
   const isReset = String((req.body || {}).reason || "").trim() === "reset";
-  let otp = "";
+  let otp;
   let legacyToken = "";
 
   const transporter = nodemailer.createTransport({

@@ -203,6 +203,7 @@ export async function ensureSong(name, by) {
   if (!serverMode || !songsEnabled) return null;
   const c = await client();
   // same rule as songKey() in the portal and song_key() in supabase-song-dedupe.sql
+  // eslint-disable-next-line no-useless-escape, no-misleading-character-class -- emoji joiners are intentional; must stay identical to the SQL rule
   const key = name.toLowerCase().replace(/[\s!-\/:-@\[\\\]^_`{-~☀-➿️‍\u{1F000}-\u{1FAFF}]+/gu, "").replace(/(.)\1+/gu, "$1");
   const found = await c.from("songs").select("id").eq("name_key", key).maybeSingle();
   if (found.error) throw found.error;
