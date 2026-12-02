@@ -54,7 +54,7 @@ See **[ARCHITECTURE.md](ARCHITECTURE.md)** for diagrams and the request flows.
 | `/api/send-otp` | POST | institute email | Email a one-time sign-in code |
 | `/api/verify-otp` | POST | signed token | Verify a code (HMAC-signed, 10-min expiry) |
 | `/api/create-event` | POST | member JWT | Create a Google Calendar event with a Meet link |
-| `/api/notify-new-event` | POST | – | Email + push everyone invited to a new event |
+| `/api/notify-new-event` | POST | member JWT | Email + push everyone invited to a new event (roster addresses only) |
 | `/api/slot-message` | POST | that day's manager | Message the people booked on a jam slot |
 | `/api/notify-events` | GET | – | Send due reminders, purge minutes > 4 months old. Pinged every 15 min. |
 | `/api/todays-slots` | GET | `CRON_SECRET` | Morning digest to every member (Vercel cron, 07:00 IST) |
@@ -98,6 +98,7 @@ Uses Node's built-in test runner, so there's nothing extra to install. Tests nev
 | File | Covers |
 |---|---|
 | `test/api.test.js` | OTP sign/verify round-trip and tampering (wrong code, wrong email, expired, forged expiry, malformed tokens); institute-email gating; auth checks on every protected endpoint; cron secret enforcement; date validation and hour rollover; jam-slot time mapping; HTML escaping in emails; push being a safe no-op without keys |
+| `test/notify.test.js` | Email endpoints run end-to-end against fake Supabase and SMTP: forged, missing and non-member tokens are refused; HTML in event titles and descriptions is escaped; outside addresses can't be mailed; the event lead can't be spoofed |
 | `test/site.test.js` | `vercel.json` routes and crons point at real files; manifest and service-worker precache entries exist; every local `src`/`href` in every page resolves (catches broken asset links before deploy) |
 
 ## CI/CD

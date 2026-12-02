@@ -1,0 +1,120 @@
+// Security tests for the email endpoints, with Supabase and SMTP faked out.
+const { test, describe, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
+
+process.env.SUPABASE_URL = "https://fake.supabase.test";
+process.env.SUPABASE_SERVICE_ROLE_KEY = "x";
+process.env.SMTP_USER = "club@example.test";
+process.env.SMTP_PASS = "x";
+delete process.env.VAPID_PUBLIC_KEY;
+
+// fakes must be installed before the handlers load (they destructure at require time)
+const MEMBERS = [
+  { name: "Alice", email: "alice@student.nitw.ac.in" },
+  { name: "Bob", email: "bob@student.nitw.ac.in" },
+];
+let tables, sent;
+function query(rows) {
+  const q = { then: (ok, err) => Promise.resolve({ data: rows, error: null }).then(ok, err) };
+  for (const m of ["select", "eq", "gte", "lt", "in", "match", "update", "delete"]) q[m] = () => q;
+  q.ilike = (col, v) => query(rows.filter(r => String(r[col]).toLowerCase() === String(v).toLowerCase()));
+  q.maybeSingle = async () => ({ data: rows[0] || null });
+  return q;
+}
+require("@supabase/supabase-js").createClient = () => ({
+  auth: { getUser: async t => ({ data: { user: { good: { email: "alice@student.nitw.ac.in" }, outsider: { email: "eve@gmail.com" } }[t] || null } }) },
+  from: name => query(tables[name] || []),
+});
+require("nodemailer").createTransport = () => ({ sendMail: async m => { sent.push(m); } });
+
+const notifyNewEvent = require("../api/notify-new-event");
+const notifyEvents = require("../api/notify-events");
+
+async function call(handler, { method = "POST", body = {}, headers = {} } = {}) {
+  const res = {
+    statusCode: 200, headers: {}, body: undefined,
+    setHeader(k, v) { this.headers[k] = v; },
+    status(c) { this.statusCode = c; return this; },
+    json(b) { this.body = b; return this; },
+    end() { return this; },
+  };
+  await handler({ method, body, headers }, res);
+  return res;
+}
+
+const XSS = '<img src=x onerror="alert(1)">';
+beforeEach(() => { tables = { members: MEMBERS }; sent = []; });
+
+describe("notify-new-event", () => {
+  const ev = { title: XSS, description: "<script>steal()</script>", event_date: "2026-12-10", event_time: "18:00", all_members: true };
+
+  test("401 without a token", async () => {
+    assert.equal((await call(notifyNewEvent, { body: ev })).statusCode, 401);
+    assert.equal(sent.length, 0);
+  });
+
+  test("401 with an invalid token", async () => {
+    assert.equal((await call(notifyNewEvent, { body: ev, headers: { authorization: "Bearer forged" } })).statusCode, 401);
+    assert.equal(sent.length, 0);
+  });
+
+  test("403 for a signed-in user who isn't on the roster", async () => {
+    assert.equal((await call(notifyNewEvent, { body: ev, headers: { authorization: "Bearer outsider" } })).statusCode, 403);
+    assert.equal(sent.length, 0);
+  });
+
+  test("member-written text is escaped in the email HTML", async () => {
+    const r = await call(notifyNewEvent, { body: ev, headers: { authorization: "Bearer good" } });
+    assert.equal(r.statusCode, 200);
+    const { html } = sent[0];
+    assert.ok(!html.includes("<img src=x"), "title not escaped");
+    assert.ok(!html.includes("<script>steal"), "description not escaped");
+    assert.ok(html.includes("&lt;img src=x onerror=&quot;alert(1)&quot;&gt;"));
+  });
+
+  test("only roster emails receive it — outside addresses are dropped", async () => {
+    const body = { ...ev, all_members: false, participants: ["BOB@student.nitw.ac.in", "victim@gmail.com"] };
+    await call(notifyNewEvent, { body, headers: { authorization: "Bearer good" } });
+    assert.deepEqual(sent[0].bcc, ["bob@student.nitw.ac.in"]);
+  });
+
+  test("nobody valid to send to → nothing sent", async () => {
+    const body = { ...ev, all_members: false, participants: ["victim@gmail.com"] };
+    const r = await call(notifyNewEvent, { body, headers: { authorization: "Bearer good" } });
+    assert.deepEqual(r.body, { sent: 0 });
+    assert.equal(sent.length, 0);
+  });
+
+  test("the lead is the signed-in caller, not whatever the body claims", async () => {
+    await call(notifyNewEvent, { body: { ...ev, created_by: "bob@student.nitw.ac.in" }, headers: { authorization: "Bearer good" } });
+    assert.match(sent[0].text, /Lead: Alice/);
+  });
+
+  test("rejects malformed dates and oversized text", async () => {
+    const h = { authorization: "Bearer good" };
+    assert.equal((await call(notifyNewEvent, { body: { ...ev, event_date: "tomorrow" }, headers: h })).statusCode, 400);
+    assert.equal((await call(notifyNewEvent, { body: { ...ev, title: "x".repeat(201) }, headers: h })).statusCode, 400);
+    assert.equal(sent.length, 0);
+  });
+
+  test("unknown event_type (e.g. __proto__) falls back to the default colours", async () => {
+    const r = await call(notifyNewEvent, { body: { ...ev, event_type: "__proto__" }, headers: { authorization: "Bearer good" } });
+    assert.equal(r.statusCode, 200);
+    assert.match(sent[0].subject, /New Event/);
+  });
+});
+
+describe("notify-events (reminder cron)", () => {
+  test("event text stored by members is escaped in reminder emails", async () => {
+    const soon = new Date(Date.now() + 10 * 60000 + 330 * 60000); // 10 min from now, in IST wall-clock
+    tables.events = [{
+      id: 1, title: XSS, description: "<script>x()</script>", all_members: true, event_type: "__proto__",
+      event_date: soon.toISOString().slice(0, 10), event_time: soon.toISOString().slice(11, 16),
+      notified_1d: true, notified_15m: false,
+    }];
+    const r = await call(notifyEvents, { method: "GET" });
+    assert.equal(r.body.sent, 1);
+    assert.ok(!sent[0].html.includes("<img src=x"));
+    assert.ok(!sent[0].html.includes("<script>x"));
+  });
+});

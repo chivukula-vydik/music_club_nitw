@@ -1600,9 +1600,7 @@ class Component extends DCLogic {
             participants: participants.map(p => { const r = ROSTER.find(r => r[0] === p); return r ? (r[7] || p) : p; })
           };
           await this.db.addEvent(evPayload);
-          fetch(new URL("./api/notify-new-event", window.location.href), {
-            method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(evPayload)
-          }).catch(() => {});
+          this.db.notifyNewEvent(evPayload).catch(() => {});
           this.setState({ evForm: false, evType: "event", evTitle: "", evDesc: "", evMeet: "", evDate: "", evTime: "", evAllMembers: true, evParticipants: [], evErr: "" });
           await this.pull();
         } catch (e) { this.setState({ evErr: e.message || "Failed to create event" }); }

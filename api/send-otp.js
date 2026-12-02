@@ -142,6 +142,6 @@ module.exports = async (req, res) => {
     res.status(200).json(supabaseAuth ? { sent: true } : { token: legacyToken });
   } catch (e) {
     console.error("Mail error:", e.message);
-    res.status(500).json({ error: e.message || "Failed to send email" });
+    res.status(500).json({ error: "Couldn't send the code. Try again in a minute." }); // details stay in the server log
   }
 };

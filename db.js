@@ -327,6 +327,18 @@ export async function createMeet({ title, date, time, description }) {
   return out.meet_link;
 }
 
+// emails + pushes everyone invited to a new event; the server checks the caller is a member
+export async function notifyNewEvent(payload) {
+  if (!serverMode) return;
+  const c = await client();
+  const { data } = await c.auth.getSession();
+  await fetch(new URL("./api/notify-new-event", window.location.href), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + (data.session?.access_token || "") },
+    body: JSON.stringify(payload)
+  });
+}
+
 export async function deleteEvent(id) {
   if (!serverMode) return;
   const c = await client();

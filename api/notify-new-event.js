@@ -18,26 +18,46 @@ const TYPE_COLORS = {
   event: { a: "#d1682e", b: "#b8522a", tint: "rgba(209,104,46,.15)", fg: "#d1682e", label: "Event" }
 };
 
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
 module.exports = async (req, res) => {
   res.setHeader("Access-Control-Allow-Origin", process.env.ALLOWED_ORIGIN || "");
   res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
   if (req.method === "OPTIONS") return res.status(200).end();
   if (req.method !== "POST") return res.status(405).json({ error: "POST only" });
 
   if (!SUPABASE_SERVICE_ROLE_KEY || !SMTP_USER || !SMTP_PASS)
     return res.status(500).json({ error: "Email service not configured" });
 
-  const { title, description, event_date, event_time, created_by, all_members, participants } = req.body || {};
-  // only real Meet URLs — this goes straight into the email HTML
-  const meet = /^https:\/\/meet\.google\.com\/[\w-]+$/.test(req.body?.meet_link || "") ? req.body.meet_link : "";
-  if (!title || !event_date) return res.status(400).json({ error: "title and event_date required" });
-
+  // only signed-in club members may email the club
+  const token = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  if (!token) return res.status(401).json({ error: "Sign in first" });
   const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY);
+  const { data: auth } = await sb.auth.getUser(token);
+  const callerEmail = (auth?.user?.email || "").toLowerCase();
+  if (!callerEmail) return res.status(401).json({ error: "Sign in first" });
   const { data: members } = await sb.from("members").select("name,email");
-  const allEmails = (members || []).map(m => m.email).filter(Boolean);
+  const memberByEmail = new Map((members || []).filter(m => m.email).map(m => [m.email.toLowerCase(), m]));
+  if (!memberByEmail.has(callerEmail)) return res.status(403).json({ error: "Members only" });
 
-  const recipients = all_members ? allEmails : (participants || []).filter(Boolean);
+  const body = req.body || {};
+  const title = String(body.title || "").trim();
+  const description = String(body.description || "").trim();
+  const event_date = String(body.event_date || "");
+  const event_time = String(body.event_time || "");
+  const all_members = !!body.all_members;
+  const created_by = callerEmail; // the lead is whoever is signed in, not what the body claims
+  // only real Meet URLs — this goes into the email HTML
+  const meet = /^https:\/\/meet\.google\.com\/[\w-]+$/.test(body.meet_link || "") ? body.meet_link : "";
+  if (!title || !/^\d{4}-\d{2}-\d{2}$/.test(event_date) || (event_time && !/^\d{2}:\d{2}/.test(event_time)))
+    return res.status(400).json({ error: "title and event_date required" });
+  if (title.length > 200 || description.length > 2000) return res.status(400).json({ error: "Title or description too long" });
+
+  // participants must be on the roster: this endpoint can't be used to mail arbitrary addresses
+  const participants = (Array.isArray(body.participants) ? body.participants : [])
+    .map(p => String(p).toLowerCase()).filter(p => memberByEmail.has(p));
+  const recipients = all_members ? [...memberByEmail.keys()] : participants;
   if (!recipients.length) return res.status(200).json({ sent: 0 });
   const pushNames = (members || []).filter(m => m.email && recipients.some(r => r.toLowerCase() === m.email.toLowerCase())).map(m => m.name);
 
@@ -66,7 +86,7 @@ module.exports = async (req, res) => {
 
   const subject = `Music Club: New Event — "${title}"`;
   const text = `${title}\n\n${description || "(no description)"}\n\nLead: ${leadName}\nWhen: ${dateFmt} at ${timeStr}\nWho: ${all_members ? "All members" : (participants || []).join(", ")}${meet ? "\nGoogle Meet: " + meet : ""}\n\nAdd to Google Calendar: ${gcalUrl}`;
-  const c = TYPE_COLORS[req.body.event_type] || TYPE_COLORS.event;
+  const c = Object.hasOwn(TYPE_COLORS, body.event_type) ? TYPE_COLORS[body.event_type] : TYPE_COLORS.event;
   const html = `
 <!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -80,8 +100,8 @@ module.exports = async (req, res) => {
     <p style="margin:6px 0 0;font-size:12px;color:rgba(255,255,255,.7);letter-spacing:.08em;text-transform:uppercase">New ${c.label}</p>
   </td></tr>
   <tr><td style="padding:36px">
-    <h2 style="margin:0 0 6px;font-size:20px;color:#f3f1ec;font-weight:700">${title}</h2>
-    ${description ? `<p style="margin:0 0 20px;font-size:14px;line-height:1.55;color:rgba(243,241,236,.65)">${description}</p>` : `<div style="margin:0 0 20px"></div>`}
+    <h2 style="margin:0 0 6px;font-size:20px;color:#f3f1ec;font-weight:700">${esc(title)}</h2>
+    ${description ? `<p style="margin:0 0 20px;font-size:14px;line-height:1.55;color:rgba(243,241,236,.65)">${esc(description)}</p>` : `<div style="margin:0 0 20px"></div>`}
     <table width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;color:#f3f1ec">
       <tr>
         <td style="padding:8px 12px 8px 0;color:rgba(243,241,236,.5);white-space:nowrap;vertical-align:top">When</td>
@@ -89,11 +109,11 @@ module.exports = async (req, res) => {
       </tr>
       <tr>
         <td style="padding:8px 12px 8px 0;color:rgba(243,241,236,.5);white-space:nowrap;vertical-align:top">Lead</td>
-        <td style="padding:8px 0;font-weight:600">${leadName}</td>
+        <td style="padding:8px 0;font-weight:600">${esc(leadName)}</td>
       </tr>
       <tr>
         <td style="padding:8px 12px 8px 0;color:rgba(243,241,236,.5);white-space:nowrap;vertical-align:top">Who</td>
-        <td style="padding:8px 0">${whoList}</td>
+        <td style="padding:8px 0">${esc(whoList)}</td>
       </tr>
     </table>
     ${meet ? `<div style="margin:20px 0 0;text-align:center"><a href="${meet}" target="_blank" style="display:inline-block;padding:12px 28px;background:#1a73e8;color:#fff;font-size:14px;font-weight:600;text-decoration:none;border-radius:999px">Join Google Meet</a></div>` : ""}

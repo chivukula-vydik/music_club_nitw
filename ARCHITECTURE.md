@@ -176,8 +176,9 @@ sequenceDiagram
   G-->>CE: hangoutLink
   CE-->>P: meet_link
   P->>DB: insert events row (RLS)
-  P->>NE: POST event details
-  NE->>NE: accept meet_link only if https://meet.google.com/...
+  P->>NE: POST event details + Bearer JWT
+  NE->>DB: verify JWT, check members row
+  NE->>NE: keep only roster emails, escape text, accept meet_link only if https://meet.google.com/...
   NE-->>U: email (BCC) + push to invitees
 ```
 
@@ -216,5 +217,6 @@ The tests run offline (`node:test`, no extra dependencies). They cover API auth 
 
 ## Known limitations
 
-- `notify-new-event` doesn't check the caller and puts `title` and `description` into the email HTML unescaped. Anyone who finds the URL could send club-branded email to members. It should check the Bearer JWT and escape fields the way `slot-message` does.
+- `send-otp` has no rate limit of its own. It only sends to `@student.nitw.ac.in` addresses with fixed content, but someone could repeatedly trigger codes to one student's inbox. Add a per-email cooldown if that happens.
+- `notify-events` is unauthenticated so the GitHub cron can ping it. The `notified*` flags make extra pings harmless.
 - The slot-hour rule is duplicated inline in `notify-events.js`. It should import `slotHour`.
